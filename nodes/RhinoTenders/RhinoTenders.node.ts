@@ -1,0 +1,416 @@
+import type {
+	IDataObject,
+	IExecuteFunctions,
+	IHttpRequestMethods,
+	INodeExecutionData,
+	INodeType,
+	INodeTypeDescription,
+} from 'n8n-workflow';
+import { NodeOperationError } from 'n8n-workflow';
+
+const ALLOWED_CONSULTATION_TYPES = ['rfq', 'rfp', 'rfi', ''] as const;
+
+function sanitizeBaseUrl(raw: string): string {
+	const cleaned = raw.trim().replace(/\/+$/, '');
+	let parsed: URL;
+	try {
+		parsed = new URL(cleaned);
+	} catch {
+		throw new Error('Invalid RhinoTenders API Base URL.');
+	}
+	if (parsed.protocol !== 'https:') {
+		throw new Error('RhinoTenders API Base URL must use https://.');
+	}
+	return cleaned;
+}
+
+function sanitizeIdempotencyKey(raw: string): string {
+	return raw
+		.trim()
+		.replace(/[^A-Za-z0-9._:@-]/g, '-')
+		.slice(0, 120);
+}
+
+export class RhinoTenders implements INodeType {
+	description: INodeTypeDescription = {
+		displayName: 'RhinoTenders Sourcing',
+		name: 'rhinoTenders',
+		icon: 'file:rhinotenders.svg',
+		group: ['transform'],
+		version: 1,
+		subtitle: '={{$parameter["resource"] + ": " + $parameter["operation"]}}',
+		description:
+			'Integrate ERP purchase requisitions, supplier panels, KYB checks, and sourcing RFQs with RhinoTenders Connect API',
+		defaults: {
+			name: 'RhinoTenders Sourcing',
+		},
+		inputs: ['main'],
+		outputs: ['main'],
+		usableAsTool: true,
+		credentials: [
+			{
+				name: 'rhinoTendersApi',
+				required: true,
+			},
+		],
+		properties: [
+			{
+				displayName: 'Resource',
+				name: 'resource',
+				type: 'options',
+				noDataExpression: true,
+				options: [
+					{ name: 'Purchase Request', value: 'purchaseRequest' },
+					{ name: 'Supplier', value: 'supplier' },
+					{ name: 'Consultation', value: 'consultation' },
+					{ name: 'Compliance (KYB)', value: 'compliance' },
+				],
+				default: 'purchaseRequest',
+			},
+			// Purchase Request operations
+			{
+				displayName: 'Operation',
+				name: 'operation',
+				type: 'options',
+				noDataExpression: true,
+				displayOptions: { show: { resource: ['purchaseRequest'] } },
+				options: [
+					{
+						name: 'Create',
+						value: 'create',
+						description: 'Create an ERP purchase request and optionally convert it into a draft RFQ/RFP/RFI',
+						action: 'Create a purchase request',
+					},
+					{
+						name: 'List',
+						value: 'list',
+						description: 'List synced purchase requests',
+						action: 'List purchase requests',
+					},
+				],
+				default: 'create',
+			},
+			// Supplier operations
+			{
+				displayName: 'Operation',
+				name: 'operation',
+				type: 'options',
+				noDataExpression: true,
+				displayOptions: { show: { resource: ['supplier'] } },
+				options: [
+					{
+						name: 'List',
+						value: 'list',
+						description: 'List or search suppliers in your buyer panel',
+						action: 'List suppliers',
+					},
+					{
+						name: 'Batch Upsert',
+						value: 'batchUpsert',
+						description: 'Synchronize ERP vendors into RhinoTenders in batch',
+						action: 'Batch upsert suppliers',
+					},
+				],
+				default: 'list',
+			},
+			// Consultation operations
+			{
+				displayName: 'Operation',
+				name: 'operation',
+				type: 'options',
+				noDataExpression: true,
+				displayOptions: { show: { resource: ['consultation'] } },
+				options: [
+					{
+						name: 'List',
+						value: 'list',
+						description: 'List sourcing consultations (RFQ/RFP/RFI)',
+						action: 'List consultations',
+					},
+					{
+						name: 'Get Award Package',
+						value: 'getAwardPackage',
+						description: 'Retrieve the structured award package to generate an ERP Purchase Order',
+						action: 'Get consultation award package',
+					},
+				],
+				default: 'list',
+			},
+			// Compliance operations
+			{
+				displayName: 'Operation',
+				name: 'operation',
+				type: 'options',
+				noDataExpression: true,
+				displayOptions: { show: { resource: ['compliance'] } },
+				options: [
+					{
+						name: 'List Alerts',
+						value: 'list',
+						description: 'Fetch supplier KYB and compliance readiness records',
+						action: 'List supplier compliance status',
+					},
+				],
+				default: 'list',
+			},
+			// Purchase Request -> Create fields
+			{
+				displayName: 'External Reference',
+				name: 'externalRef',
+				type: 'string',
+				required: true,
+				default: '',
+				placeholder: 'PR-2026-0042',
+				description: 'Unique ERP purchase requisition reference (also used for idempotency)',
+				displayOptions: { show: { resource: ['purchaseRequest'], operation: ['create'] } },
+			},
+			{
+				displayName: 'Title',
+				name: 'title',
+				type: 'string',
+				required: true,
+				default: '',
+				placeholder: 'Industrial maintenance spare parts Q4',
+				displayOptions: { show: { resource: ['purchaseRequest'], operation: ['create'] } },
+			},
+			{
+				displayName: 'Description',
+				name: 'description',
+				type: 'string',
+				typeOptions: { rows: 3 },
+				default: '',
+				displayOptions: { show: { resource: ['purchaseRequest'], operation: ['create'] } },
+			},
+			{
+				displayName: 'Currency',
+				name: 'currency',
+				type: 'string',
+				default: 'EUR',
+				placeholder: 'EUR, USD, DZD...',
+				displayOptions: { show: { resource: ['purchaseRequest'], operation: ['create'] } },
+			},
+			{
+				displayName: 'Auto-Convert to Draft Consultation',
+				name: 'autoConvertType',
+				type: 'options',
+				options: [
+					{ name: 'RFQ Draft', value: 'rfq' },
+					{ name: 'RFP Draft', value: 'rfp' },
+					{ name: 'RFI Draft', value: 'rfi' },
+					{ name: 'Do Not Convert (Store Requisition Only)', value: '' },
+				],
+				default: 'rfq',
+				displayOptions: { show: { resource: ['purchaseRequest'], operation: ['create'] } },
+			},
+			{
+				displayName: 'Idempotency Key',
+				name: 'idempotencyKey',
+				type: 'string',
+				default: '',
+				description: 'Optional custom Idempotency-Key header (defaults to pr-<externalRef>)',
+				displayOptions: { show: { resource: ['purchaseRequest'], operation: ['create'] } },
+			},
+			// Supplier -> Batch Upsert fields
+			{
+				displayName: 'External System',
+				name: 'externalSystem',
+				type: 'options',
+				options: [
+					{ name: 'Odoo', value: 'odoo' },
+					{ name: 'Oracle Fusion', value: 'oracle_fusion' },
+					{ name: 'Oracle EBS', value: 'oracle_ebs' },
+					{ name: 'SAP S/4HANA', value: 'sap_s4' },
+					{ name: 'Ivalua', value: 'ivalua' },
+					{ name: 'Generic ERP', value: 'generic' },
+				],
+				default: 'odoo',
+				displayOptions: { show: { resource: ['supplier'], operation: ['batchUpsert'] } },
+			},
+			{
+				displayName: 'Suppliers JSON Array',
+				name: 'suppliersJson',
+				type: 'json',
+				required: true,
+				default:
+					'[{"external_ref":"VEND-001","company_name":"ACME Industrial Supply","status":"approved"}]',
+				description: 'Array of supplier objects matching RhinoTenders Connect /suppliers/batch schema',
+				displayOptions: { show: { resource: ['supplier'], operation: ['batchUpsert'] } },
+			},
+			{
+				displayName: 'Idempotency Key',
+				name: 'supplierIdempotencyKey',
+				type: 'string',
+				default: '',
+				displayOptions: { show: { resource: ['supplier'], operation: ['batchUpsert'] } },
+			},
+			// Consultation -> Award Package field
+			{
+				displayName: 'Consultation ID',
+				name: 'consultationId',
+				type: 'string',
+				required: true,
+				default: '',
+				placeholder: '12345',
+				displayOptions: { show: { resource: ['consultation'], operation: ['getAwardPackage'] } },
+			},
+			// Common pagination / search
+			{
+				displayName: 'Search Query',
+				name: 'search',
+				type: 'string',
+				default: '',
+				displayOptions: { show: { resource: ['supplier', 'consultation'], operation: ['list'] } },
+			},
+			{
+				displayName: 'Per Page',
+				name: 'perPage',
+				type: 'number',
+				typeOptions: { minValue: 1, maxValue: 100 },
+				default: 20,
+				displayOptions: {
+					show: {
+						resource: ['purchaseRequest', 'supplier', 'consultation', 'compliance'],
+						operation: ['list'],
+					},
+				},
+			},
+		],
+	};
+
+	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
+		const items = this.getInputData();
+		const returnData: INodeExecutionData[] = [];
+		const credentials = await this.getCredentials('rhinoTendersApi');
+		const baseUrl = sanitizeBaseUrl(String(credentials.baseUrl || 'https://api.rhinotenders.com'));
+
+		for (let i = 0; i < items.length; i++) {
+			try {
+				const resource = this.getNodeParameter('resource', i) as string;
+				const operation = this.getNodeParameter('operation', i) as string;
+
+				let method: IHttpRequestMethods = 'GET';
+				let path = '';
+				const qs: IDataObject = {};
+				const headers: IDataObject = {};
+				let body: IDataObject | undefined;
+
+				if (resource === 'purchaseRequest' && operation === 'create') {
+					const externalRef = (this.getNodeParameter('externalRef', i) as string).trim();
+					const title = (this.getNodeParameter('title', i) as string).trim();
+					const description = (this.getNodeParameter('description', i) as string).trim();
+					const currency = ((this.getNodeParameter('currency', i) as string).trim() || 'EUR').toUpperCase();
+					const autoConvertType = this.getNodeParameter('autoConvertType', i) as string;
+					const customIdem = (this.getNodeParameter('idempotencyKey', i) as string).trim();
+
+					if (!externalRef || !title) {
+						throw new NodeOperationError(
+							this.getNode(),
+							'External Reference and Title are required.',
+							{ itemIndex: i },
+						);
+					}
+					if (!ALLOWED_CONSULTATION_TYPES.includes(autoConvertType as (typeof ALLOWED_CONSULTATION_TYPES)[number])) {
+						throw new NodeOperationError(this.getNode(), 'Invalid consultation type.', { itemIndex: i });
+					}
+
+					method = 'POST';
+					path = '/api/v1/connect/purchase-requests';
+					headers['Idempotency-Key'] = sanitizeIdempotencyKey(customIdem || `pr-${externalRef}`);
+					body = {
+						external_ref: externalRef,
+						title,
+						description,
+						currency,
+					};
+					if (autoConvertType) {
+						body.auto_convert_to_consultation_type = autoConvertType;
+					}
+				} else if (resource === 'purchaseRequest' && operation === 'list') {
+					method = 'GET';
+					path = '/api/v1/connect/purchase-requests';
+					qs.per_page = this.getNodeParameter('perPage', i) as number;
+				} else if (resource === 'supplier' && operation === 'list') {
+					method = 'GET';
+					path = '/api/v1/connect/suppliers';
+					qs.per_page = this.getNodeParameter('perPage', i) as number;
+					const search = (this.getNodeParameter('search', i) as string).trim();
+					if (search) qs.search = search;
+				} else if (resource === 'supplier' && operation === 'batchUpsert') {
+					const externalSystem = this.getNodeParameter('externalSystem', i) as string;
+					const rawJson = this.getNodeParameter('suppliersJson', i);
+					const suppliers = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+					if (!Array.isArray(suppliers) || suppliers.length === 0) {
+						throw new NodeOperationError(
+							this.getNode(),
+							'Suppliers JSON Array must be a non-empty array.',
+							{ itemIndex: i },
+						);
+					}
+					const customIdem = (this.getNodeParameter('supplierIdempotencyKey', i) as string).trim();
+					method = 'POST';
+					path = '/api/v1/connect/suppliers/batch';
+					headers['Idempotency-Key'] = sanitizeIdempotencyKey(
+						customIdem || `sup-${Date.now()}-${i}`,
+					);
+					body = {
+						external_system: externalSystem,
+						continue_on_error: true,
+						suppliers,
+					};
+				} else if (resource === 'consultation' && operation === 'list') {
+					method = 'GET';
+					path = '/api/v1/connect/consultations';
+					qs.per_page = this.getNodeParameter('perPage', i) as number;
+					const search = (this.getNodeParameter('search', i) as string).trim();
+					if (search) qs.search = search;
+				} else if (resource === 'consultation' && operation === 'getAwardPackage') {
+					const consultationId = (this.getNodeParameter('consultationId', i) as string).trim();
+					if (!/^[A-Za-z0-9_-]{1,64}$/.test(consultationId)) {
+						throw new NodeOperationError(this.getNode(), 'Invalid Consultation ID.', { itemIndex: i });
+					}
+					method = 'GET';
+					path = `/api/v1/connect/consultations/${encodeURIComponent(consultationId)}/award-package`;
+				} else if (resource === 'compliance' && operation === 'list') {
+					method = 'GET';
+					path = '/api/v1/connect/compliance/suppliers';
+					qs.per_page = this.getNodeParameter('perPage', i) as number;
+				} else {
+					throw new NodeOperationError(
+						this.getNode(),
+						`Unsupported resource/operation: ${resource}/${operation}`,
+						{ itemIndex: i },
+					);
+				}
+
+				const response = await this.helpers.httpRequestWithAuthentication.call(
+					this,
+					'rhinoTendersApi',
+					{
+						method,
+						url: `${baseUrl}${path}`,
+						qs,
+						headers,
+						body,
+						json: true,
+					},
+				);
+
+				returnData.push({
+					json: (typeof response === 'object' && response !== null ? response : { result: response }) as IDataObject,
+					pairedItem: { item: i },
+				});
+			} catch (error) {
+				if (this.continueOnFail()) {
+					returnData.push({
+						json: { error: error instanceof Error ? error.message : String(error) },
+						pairedItem: { item: i },
+					});
+					continue;
+				}
+				throw error;
+			}
+		}
+
+		return [returnData];
+	}
+}
