@@ -1,6 +1,6 @@
 {
   "name": "n8n-nodes-rhinotenders",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Official n8n community node for RhinoTenders Sourcing Connect ERP (Purchase Requests, Supplier Panel & KYB Sync, Consultations & Award Packages)",
   "keywords": [
     "n8n-community-node-package",
@@ -26,17 +26,22 @@
     "type": "git",
     "url": "https://github.com/Meridtechnology/n8n-nodes-rhinotenders.git"
   },
-  "main": "index.js",
   "scripts": {
-    "build": "tsc && node scripts/copy-assets.mjs",
+    "build": "n8n-node build",
+    "build:watch": "tsc --watch",
+    "dev": "n8n-node dev",
+    "lint": "n8n-node lint",
+    "lint:fix": "n8n-node lint --fix",
     "test": "node --test tests/*.test.mjs",
-    "prepublishOnly": "npm run build && npm test"
+    "release": "n8n-node release",
+    "prepublishOnly": "n8n-node prerelease"
   },
   "files": [
     "dist"
   ],
   "n8n": {
     "n8nNodesApiVersion": 1,
+    "strict": true,
     "credentials": [
       "dist/credentials/RhinoTendersApi.credentials.js"
     ],
@@ -45,8 +50,13 @@
     ]
   },
   "devDependencies": {
-    "n8n-workflow": "^1.82.0",
-    "typescript": "^5.8.2"
+    "@n8n/node-cli": "^1.6.5",
+    "eslint": "9.39.4",
+    "prettier": "3.8.3",
+    "typescript": "5.9.3"
+  },
+  "peerDependencies": {
+    "n8n-workflow": "*"
   },
   "engines": {
     "node": ">=20.0.0"

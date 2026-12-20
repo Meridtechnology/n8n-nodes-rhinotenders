@@ -1,5 +1,6 @@
 import type {
 	IAuthenticateGeneric,
+	Icon,
 	ICredentialTestRequest,
 	ICredentialType,
 	INodeProperties,
@@ -7,8 +8,16 @@ import type {
 
 export class RhinoTendersApi implements ICredentialType {
 	name = 'rhinoTendersApi';
+
 	displayName = 'RhinoTenders Connect API';
+
+	icon: Icon = {
+		light: 'file:../icons/rhinotenders.svg',
+		dark: 'file:../icons/rhinotenders.dark.svg',
+	};
+
 	documentationUrl = 'https://sourcing.rhinotenders.com/integration';
+
 	properties: INodeProperties[] = [
 		{
 			displayName: 'API Key',
@@ -19,7 +28,7 @@ export class RhinoTendersApi implements ICredentialType {
 			required: true,
 			placeholder: 'rt_conn_live_...',
 			description:
-				'Scoped Connect ERP API key generated in RhinoTenders Sourcing > Integrations.',
+				'Scoped Connect ERP API key generated in RhinoTenders Sourcing > Integrations',
 		},
 		{
 			displayName: 'API Base URL',
@@ -28,7 +37,7 @@ export class RhinoTendersApi implements ICredentialType {
 			default: 'https://api.rhinotenders.com',
 			required: true,
 			description:
-				'Base URL of your RhinoTenders API environment (default: https://api.rhinotenders.com).',
+				'Base URL of your RhinoTenders API environment (default: https://api.rhinotenders.com)',
 		},
 	];
 

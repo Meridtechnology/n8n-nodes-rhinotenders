@@ -2,24 +2,26 @@ import type {
 	IDataObject,
 	IExecuteFunctions,
 	IHttpRequestMethods,
+	INode,
 	INodeExecutionData,
 	INodeType,
 	INodeTypeDescription,
+	JsonObject,
 } from 'n8n-workflow';
-import { NodeOperationError } from 'n8n-workflow';
+import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 
 const ALLOWED_CONSULTATION_TYPES = ['rfq', 'rfp', 'rfi', ''] as const;
 
-function sanitizeBaseUrl(raw: string): string {
+function sanitizeBaseUrl(raw: string, node: INode): string {
 	const cleaned = raw.trim().replace(/\/+$/, '');
 	let parsed: URL;
 	try {
 		parsed = new URL(cleaned);
 	} catch {
-		throw new Error('Invalid RhinoTenders API Base URL.');
+		throw new NodeOperationError(node, 'Invalid RhinoTenders API Base URL.');
 	}
 	if (parsed.protocol !== 'https:') {
-		throw new Error('RhinoTenders API Base URL must use https://.');
+		throw new NodeOperationError(node, 'RhinoTenders API Base URL must use https://.');
 	}
 	return cleaned;
 }
@@ -35,7 +37,10 @@ export class RhinoTenders implements INodeType {
 	description: INodeTypeDescription = {
 		displayName: 'RhinoTenders Sourcing',
 		name: 'rhinoTenders',
-		icon: 'file:rhinotenders.svg',
+		icon: {
+			light: 'file:../../icons/rhinotenders.svg',
+			dark: 'file:../../icons/rhinotenders.dark.svg',
+		},
 		group: ['transform'],
 		version: 1,
 		subtitle: '={{$parameter["resource"] + ": " + $parameter["operation"]}}',
@@ -44,8 +49,8 @@ export class RhinoTenders implements INodeType {
 		defaults: {
 			name: 'RhinoTenders Sourcing',
 		},
-		inputs: ['main'],
-		outputs: ['main'],
+		inputs: [NodeConnectionTypes.Main],
+		outputs: [NodeConnectionTypes.Main],
 		usableAsTool: true,
 		credentials: [
 			{
@@ -60,10 +65,10 @@ export class RhinoTenders implements INodeType {
 				type: 'options',
 				noDataExpression: true,
 				options: [
+					{ name: 'Compliance (KYB)', value: 'compliance' },
+					{ name: 'Consultation', value: 'consultation' },
 					{ name: 'Purchase Request', value: 'purchaseRequest' },
 					{ name: 'Supplier', value: 'supplier' },
-					{ name: 'Consultation', value: 'consultation' },
-					{ name: 'Compliance (KYB)', value: 'compliance' },
 				],
 				default: 'purchaseRequest',
 			},
@@ -78,7 +83,8 @@ export class RhinoTenders implements INodeType {
 					{
 						name: 'Create',
 						value: 'create',
-						description: 'Create an ERP purchase request and optionally convert it into a draft RFQ/RFP/RFI',
+						description:
+							'Create an ERP purchase request and optionally convert it into a draft RFQ/RFP/RFI',
 						action: 'Create a purchase request',
 					},
 					{
@@ -99,16 +105,16 @@ export class RhinoTenders implements INodeType {
 				displayOptions: { show: { resource: ['supplier'] } },
 				options: [
 					{
-						name: 'List',
-						value: 'list',
-						description: 'List or search suppliers in your buyer panel',
-						action: 'List suppliers',
-					},
-					{
 						name: 'Batch Upsert',
 						value: 'batchUpsert',
 						description: 'Synchronize ERP vendors into RhinoTenders in batch',
 						action: 'Batch upsert suppliers',
+					},
+					{
+						name: 'List',
+						value: 'list',
+						description: 'List or search suppliers in your buyer panel',
+						action: 'List suppliers',
 					},
 				],
 				default: 'list',
@@ -122,16 +128,17 @@ export class RhinoTenders implements INodeType {
 				displayOptions: { show: { resource: ['consultation'] } },
 				options: [
 					{
+						name: 'Get Award Package',
+						value: 'getAwardPackage',
+						description:
+							'Retrieve the structured award package to generate an ERP Purchase Order',
+						action: 'Get consultation award package',
+					},
+					{
 						name: 'List',
 						value: 'list',
 						description: 'List sourcing consultations (RFQ/RFP/RFI)',
 						action: 'List consultations',
-					},
-					{
-						name: 'Get Award Package',
-						value: 'getAwardPackage',
-						description: 'Retrieve the structured award package to generate an ERP Purchase Order',
-						action: 'Get consultation award package',
 					},
 				],
 				default: 'list',
@@ -153,7 +160,7 @@ export class RhinoTenders implements INodeType {
 				],
 				default: 'list',
 			},
-			// Purchase Request -> Create fields
+			// Purchase Request -> Create required fields
 			{
 				displayName: 'External Reference',
 				name: 'externalRef',
@@ -173,55 +180,64 @@ export class RhinoTenders implements INodeType {
 				placeholder: 'Industrial maintenance spare parts Q4',
 				displayOptions: { show: { resource: ['purchaseRequest'], operation: ['create'] } },
 			},
+			// Purchase Request -> Create additional fields
 			{
-				displayName: 'Description',
-				name: 'description',
-				type: 'string',
-				typeOptions: { rows: 3 },
-				default: '',
+				displayName: 'Additional Fields',
+				name: 'additionalFields',
+				type: 'collection',
+				placeholder: 'Add Field',
+				default: {},
 				displayOptions: { show: { resource: ['purchaseRequest'], operation: ['create'] } },
-			},
-			{
-				displayName: 'Currency',
-				name: 'currency',
-				type: 'string',
-				default: 'EUR',
-				placeholder: 'EUR, USD, DZD...',
-				displayOptions: { show: { resource: ['purchaseRequest'], operation: ['create'] } },
-			},
-			{
-				displayName: 'Auto-Convert to Draft Consultation',
-				name: 'autoConvertType',
-				type: 'options',
 				options: [
-					{ name: 'RFQ Draft', value: 'rfq' },
-					{ name: 'RFP Draft', value: 'rfp' },
-					{ name: 'RFI Draft', value: 'rfi' },
-					{ name: 'Do Not Convert (Store Requisition Only)', value: '' },
+					{
+						displayName: 'Auto-Convert to Draft Consultation',
+						name: 'autoConvertType',
+						type: 'options',
+						options: [
+							{ name: 'Do Not Convert (Store Requisition Only)', value: '' },
+							{ name: 'RFI Draft', value: 'rfi' },
+							{ name: 'RFP Draft', value: 'rfp' },
+							{ name: 'RFQ Draft', value: 'rfq' },
+						],
+						default: 'rfq',
+					},
+					{
+						displayName: 'Currency',
+						name: 'currency',
+						type: 'string',
+						default: 'EUR',
+						placeholder: 'EUR, USD, DZD...',
+					},
+					{
+						displayName: 'Description',
+						name: 'description',
+						type: 'string',
+						typeOptions: { rows: 3 },
+						default: '',
+					},
+					{
+						displayName: 'Idempotency Key',
+						name: 'idempotencyKey',
+						type: 'string',
+						default: '',
+						description:
+							'Optional custom Idempotency-Key header (defaults to pr- followed by the External Reference)',
+					},
 				],
-				default: 'rfq',
-				displayOptions: { show: { resource: ['purchaseRequest'], operation: ['create'] } },
 			},
-			{
-				displayName: 'Idempotency Key',
-				name: 'idempotencyKey',
-				type: 'string',
-				default: '',
-				description: 'Optional custom Idempotency-Key header (defaults to pr-<externalRef>)',
-				displayOptions: { show: { resource: ['purchaseRequest'], operation: ['create'] } },
-			},
-			// Supplier -> Batch Upsert fields
+			// Supplier -> Batch Upsert required fields
 			{
 				displayName: 'External System',
 				name: 'externalSystem',
 				type: 'options',
+				required: true,
 				options: [
-					{ name: 'Odoo', value: 'odoo' },
-					{ name: 'Oracle Fusion', value: 'oracle_fusion' },
-					{ name: 'Oracle EBS', value: 'oracle_ebs' },
-					{ name: 'SAP S/4HANA', value: 'sap_s4' },
-					{ name: 'Ivalua', value: 'ivalua' },
 					{ name: 'Generic ERP', value: 'generic' },
+					{ name: 'Ivalua', value: 'ivalua' },
+					{ name: 'Odoo', value: 'odoo' },
+					{ name: 'Oracle EBS', value: 'oracle_ebs' },
+					{ name: 'Oracle Fusion', value: 'oracle_fusion' },
+					{ name: 'SAP S/4HANA', value: 'sap_s4' },
 				],
 				default: 'odoo',
 				displayOptions: { show: { resource: ['supplier'], operation: ['batchUpsert'] } },
@@ -233,17 +249,29 @@ export class RhinoTenders implements INodeType {
 				required: true,
 				default:
 					'[{"external_ref":"VEND-001","company_name":"ACME Industrial Supply","status":"approved"}]',
-				description: 'Array of supplier objects matching RhinoTenders Connect /suppliers/batch schema',
+				description:
+					'Array of supplier objects matching RhinoTenders Connect /suppliers/batch schema',
 				displayOptions: { show: { resource: ['supplier'], operation: ['batchUpsert'] } },
 			},
+			// Supplier -> Batch Upsert additional fields
 			{
-				displayName: 'Idempotency Key',
-				name: 'supplierIdempotencyKey',
-				type: 'string',
-				default: '',
+				displayName: 'Additional Fields',
+				name: 'supplierAdditionalFields',
+				type: 'collection',
+				placeholder: 'Add Field',
+				default: {},
 				displayOptions: { show: { resource: ['supplier'], operation: ['batchUpsert'] } },
+				options: [
+					{
+						displayName: 'Idempotency Key',
+						name: 'supplierIdempotencyKey',
+						type: 'string',
+						default: '',
+						description: 'Optional custom Idempotency-Key header for safe ERP retries',
+					},
+				],
 			},
-			// Consultation -> Award Package field
+			// Consultation -> Award Package required field
 			{
 				displayName: 'Consultation ID',
 				name: 'consultationId',
@@ -253,26 +281,57 @@ export class RhinoTenders implements INodeType {
 				placeholder: '12345',
 				displayOptions: { show: { resource: ['consultation'], operation: ['getAwardPackage'] } },
 			},
-			// Common pagination / search
+			// List filters (Supplier & Consultation)
 			{
-				displayName: 'Search Query',
-				name: 'search',
-				type: 'string',
-				default: '',
-				displayOptions: { show: { resource: ['supplier', 'consultation'], operation: ['list'] } },
-			},
-			{
-				displayName: 'Per Page',
-				name: 'perPage',
-				type: 'number',
-				typeOptions: { minValue: 1, maxValue: 100 },
-				default: 20,
+				displayName: 'Filters',
+				name: 'listFilters',
+				type: 'collection',
+				placeholder: 'Add Filter',
+				default: {},
 				displayOptions: {
 					show: {
-						resource: ['purchaseRequest', 'supplier', 'consultation', 'compliance'],
+						resource: ['supplier', 'consultation'],
 						operation: ['list'],
 					},
 				},
+				options: [
+					{
+						displayName: 'Per Page',
+						name: 'perPage',
+						type: 'number',
+						typeOptions: { minValue: 1, maxValue: 100 },
+						default: 20,
+					},
+					{
+						displayName: 'Search Query',
+						name: 'search',
+						type: 'string',
+						default: '',
+					},
+				],
+			},
+			// List pagination (Purchase Request & Compliance)
+			{
+				displayName: 'Options',
+				name: 'paginationOptions',
+				type: 'collection',
+				placeholder: 'Add Option',
+				default: {},
+				displayOptions: {
+					show: {
+						resource: ['purchaseRequest', 'compliance'],
+						operation: ['list'],
+					},
+				},
+				options: [
+					{
+						displayName: 'Per Page',
+						name: 'perPage',
+						type: 'number',
+						typeOptions: { minValue: 1, maxValue: 100 },
+						default: 20,
+					},
+				],
 			},
 		],
 	};
@@ -281,7 +340,10 @@ export class RhinoTenders implements INodeType {
 		const items = this.getInputData();
 		const returnData: INodeExecutionData[] = [];
 		const credentials = await this.getCredentials('rhinoTendersApi');
-		const baseUrl = sanitizeBaseUrl(String(credentials.baseUrl || 'https://api.rhinotenders.com'));
+		const baseUrl = sanitizeBaseUrl(
+			String(credentials.baseUrl || 'https://api.rhinotenders.com'),
+			this.getNode(),
+		);
 
 		for (let i = 0; i < items.length; i++) {
 			try {
@@ -297,10 +359,14 @@ export class RhinoTenders implements INodeType {
 				if (resource === 'purchaseRequest' && operation === 'create') {
 					const externalRef = (this.getNodeParameter('externalRef', i) as string).trim();
 					const title = (this.getNodeParameter('title', i) as string).trim();
-					const description = (this.getNodeParameter('description', i) as string).trim();
-					const currency = ((this.getNodeParameter('currency', i) as string).trim() || 'EUR').toUpperCase();
-					const autoConvertType = this.getNodeParameter('autoConvertType', i) as string;
-					const customIdem = (this.getNodeParameter('idempotencyKey', i) as string).trim();
+					const additionalFields = this.getNodeParameter('additionalFields', i, {}) as IDataObject;
+					const description = String(additionalFields.description ?? '').trim();
+					const currency = (String(additionalFields.currency ?? 'EUR').trim() || 'EUR').toUpperCase();
+					const autoConvertType =
+						additionalFields.autoConvertType !== undefined
+							? String(additionalFields.autoConvertType)
+							: 'rfq';
+					const customIdem = String(additionalFields.idempotencyKey ?? '').trim();
 
 					if (!externalRef || !title) {
 						throw new NodeOperationError(
@@ -309,8 +375,14 @@ export class RhinoTenders implements INodeType {
 							{ itemIndex: i },
 						);
 					}
-					if (!ALLOWED_CONSULTATION_TYPES.includes(autoConvertType as (typeof ALLOWED_CONSULTATION_TYPES)[number])) {
-						throw new NodeOperationError(this.getNode(), 'Invalid consultation type.', { itemIndex: i });
+					if (
+						!ALLOWED_CONSULTATION_TYPES.includes(
+							autoConvertType as (typeof ALLOWED_CONSULTATION_TYPES)[number],
+						)
+					) {
+						throw new NodeOperationError(this.getNode(), 'Invalid consultation type.', {
+							itemIndex: i,
+						});
 					}
 
 					method = 'POST';
@@ -326,14 +398,16 @@ export class RhinoTenders implements INodeType {
 						body.auto_convert_to_consultation_type = autoConvertType;
 					}
 				} else if (resource === 'purchaseRequest' && operation === 'list') {
+					const options = this.getNodeParameter('paginationOptions', i, {}) as IDataObject;
 					method = 'GET';
 					path = '/api/v1/connect/purchase-requests';
-					qs.per_page = this.getNodeParameter('perPage', i) as number;
+					qs.per_page = Number(options.perPage ?? 20);
 				} else if (resource === 'supplier' && operation === 'list') {
+					const filters = this.getNodeParameter('listFilters', i, {}) as IDataObject;
 					method = 'GET';
 					path = '/api/v1/connect/suppliers';
-					qs.per_page = this.getNodeParameter('perPage', i) as number;
-					const search = (this.getNodeParameter('search', i) as string).trim();
+					qs.per_page = Number(filters.perPage ?? 20);
+					const search = String(filters.search ?? '').trim();
 					if (search) qs.search = search;
 				} else if (resource === 'supplier' && operation === 'batchUpsert') {
 					const externalSystem = this.getNodeParameter('externalSystem', i) as string;
@@ -346,7 +420,12 @@ export class RhinoTenders implements INodeType {
 							{ itemIndex: i },
 						);
 					}
-					const customIdem = (this.getNodeParameter('supplierIdempotencyKey', i) as string).trim();
+					const additional = this.getNodeParameter(
+						'supplierAdditionalFields',
+						i,
+						{},
+					) as IDataObject;
+					const customIdem = String(additional.supplierIdempotencyKey ?? '').trim();
 					method = 'POST';
 					path = '/api/v1/connect/suppliers/batch';
 					headers['Idempotency-Key'] = sanitizeIdempotencyKey(
@@ -358,22 +437,26 @@ export class RhinoTenders implements INodeType {
 						suppliers,
 					};
 				} else if (resource === 'consultation' && operation === 'list') {
+					const filters = this.getNodeParameter('listFilters', i, {}) as IDataObject;
 					method = 'GET';
 					path = '/api/v1/connect/consultations';
-					qs.per_page = this.getNodeParameter('perPage', i) as number;
-					const search = (this.getNodeParameter('search', i) as string).trim();
+					qs.per_page = Number(filters.perPage ?? 20);
+					const search = String(filters.search ?? '').trim();
 					if (search) qs.search = search;
 				} else if (resource === 'consultation' && operation === 'getAwardPackage') {
 					const consultationId = (this.getNodeParameter('consultationId', i) as string).trim();
 					if (!/^[A-Za-z0-9_-]{1,64}$/.test(consultationId)) {
-						throw new NodeOperationError(this.getNode(), 'Invalid Consultation ID.', { itemIndex: i });
+						throw new NodeOperationError(this.getNode(), 'Invalid Consultation ID.', {
+							itemIndex: i,
+						});
 					}
 					method = 'GET';
 					path = `/api/v1/connect/consultations/${encodeURIComponent(consultationId)}/award-package`;
 				} else if (resource === 'compliance' && operation === 'list') {
+					const options = this.getNodeParameter('paginationOptions', i, {}) as IDataObject;
 					method = 'GET';
 					path = '/api/v1/connect/compliance/suppliers';
-					qs.per_page = this.getNodeParameter('perPage', i) as number;
+					qs.per_page = Number(options.perPage ?? 20);
 				} else {
 					throw new NodeOperationError(
 						this.getNode(),
@@ -396,7 +479,9 @@ export class RhinoTenders implements INodeType {
 				);
 
 				returnData.push({
-					json: (typeof response === 'object' && response !== null ? response : { result: response }) as IDataObject,
+					json: (typeof response === 'object' && response !== null
+						? response
+						: { result: response }) as IDataObject,
 					pairedItem: { item: i },
 				});
 			} catch (error) {
@@ -407,7 +492,10 @@ export class RhinoTenders implements INodeType {
 					});
 					continue;
 				}
-				throw error;
+				if (error instanceof NodeOperationError) {
+					throw new NodeOperationError(this.getNode(), error.message, { itemIndex: i });
+				}
+				throw new NodeApiError(this.getNode(), error as JsonObject, { itemIndex: i });
 			}
 		}
 

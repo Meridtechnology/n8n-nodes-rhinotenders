@@ -1,0 +1,18 @@
+{
+	"node": "n8n-nodes-rhinotenders.rhinoTenders",
+	"nodeVersion": "1.0",
+	"codexVersion": "1.0",
+	"categories": ["Productivity", "Sales"],
+	"resources": {
+		"credentialDocumentation": [
+			{
+				"url": "https://sourcing.rhinotenders.com/integration"
+			}
+		],
+		"primaryDocumentation": [
+			{
+				"url": "https://github.com/Meridtechnology/n8n-nodes-rhinotenders#readme"
+			}
+		]
+	}
+}
