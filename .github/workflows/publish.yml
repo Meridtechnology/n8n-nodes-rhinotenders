@@ -38,12 +38,14 @@ jobs:
           npm test
 
       - name: Publish to npm with OIDC provenance
-        # Option A (recommended): Configure Trusted Publisher on npmjs.com for
-        #   Meridtechnology/n8n-nodes-rhinotenders -> publish.yml (leave NPM_TOKEN unset).
-        # Option B (fallback): Set NPM_TOKEN secret in GitHub Actions.
+        # Option A (OIDC Trusted Publishing): leave NPM_TOKEN unset.
+        # Option B (Granular Access Token + Sigstore Provenance): set NPM_TOKEN secret.
+        #   In npm 11+, setting NPM_ID_TOKEN forces npm's auth exchange to fall back to
+        #   NPM_TOKEN while keeping ACTIONS_ID_TOKEN_REQUEST_URL intact for Sigstore provenance.
         run: |
           if [ -n "$NPM_TOKEN" ]; then
             npm config set //registry.npmjs.org/:_authToken "$NPM_TOKEN"
+            export NPM_ID_TOKEN="fallback-to-npm-token"
           fi
           npm run release
         env:
