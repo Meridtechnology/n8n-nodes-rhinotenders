@@ -152,10 +152,10 @@ export class RhinoTenders implements INodeType {
 				displayOptions: { show: { resource: ['compliance'] } },
 				options: [
 					{
-						name: 'List Alerts',
+						name: 'Get Supplier Status',
 						value: 'list',
-						description: 'Fetch supplier KYB and compliance readiness records',
-						action: 'List supplier compliance status',
+						description: 'Fetch KYB and compliance readiness details for a supplier',
+						action: 'Get supplier compliance status',
 					},
 				],
 				default: 'list',
@@ -178,6 +178,17 @@ export class RhinoTenders implements INodeType {
 				required: true,
 				default: '',
 				placeholder: 'Industrial maintenance spare parts Q4',
+				displayOptions: { show: { resource: ['purchaseRequest'], operation: ['create'] } },
+			},
+			{
+				displayName: 'Description',
+				name: 'description',
+				type: 'string',
+				typeOptions: { rows: 3 },
+				required: true,
+				default: '',
+				placeholder: 'Technical specification, quantities, and target delivery window',
+				description: 'Detailed scope of the purchase requisition (minimum 5 characters)',
 				displayOptions: { show: { resource: ['purchaseRequest'], operation: ['create'] } },
 			},
 			// Purchase Request -> Create additional fields
@@ -207,13 +218,6 @@ export class RhinoTenders implements INodeType {
 						type: 'string',
 						default: 'EUR',
 						placeholder: 'EUR, USD, DZD...',
-					},
-					{
-						displayName: 'Description',
-						name: 'description',
-						type: 'string',
-						typeOptions: { rows: 3 },
-						default: '',
 					},
 					{
 						displayName: 'Idempotency Key',
@@ -281,6 +285,79 @@ export class RhinoTenders implements INodeType {
 				placeholder: '12345',
 				displayOptions: { show: { resource: ['consultation'], operation: ['getAwardPackage'] } },
 			},
+			// Compliance -> Get Supplier Status lookup fields
+			{
+				displayName: 'Lookup By',
+				name: 'complianceLookupBy',
+				type: 'options',
+				required: true,
+				options: [
+					{ name: 'External Reference', value: 'external_ref' },
+					{ name: 'Supplier ID', value: 'supplier_id' },
+				],
+				default: 'external_ref',
+				displayOptions: { show: { resource: ['compliance'], operation: ['list'] } },
+			},
+			{
+				displayName: 'External Reference',
+				name: 'complianceExternalRef',
+				type: 'string',
+				required: true,
+				default: '',
+				placeholder: 'ERP-VEND-101',
+				description: 'ERP supplier reference to check KYB compliance for',
+				displayOptions: {
+					show: {
+						resource: ['compliance'],
+						operation: ['list'],
+						complianceLookupBy: ['external_ref'],
+					},
+				},
+			},
+			{
+				displayName: 'Supplier ID',
+				name: 'complianceSupplierId',
+				type: 'string',
+				required: true,
+				default: '',
+				placeholder: '42',
+				description: 'Numeric RhinoTenders buyer-panel supplier ID',
+				displayOptions: {
+					show: {
+						resource: ['compliance'],
+						operation: ['list'],
+						complianceLookupBy: ['supplier_id'],
+					},
+				},
+			},
+			{
+				displayName: 'Options',
+				name: 'complianceOptions',
+				type: 'collection',
+				placeholder: 'Add Option',
+				default: {},
+				displayOptions: { show: { resource: ['compliance'], operation: ['list'] } },
+				options: [
+					{
+						displayName: 'External System',
+						name: 'externalSystem',
+						type: 'string',
+						default: '',
+						placeholder: 'odoo, sap_s4, oracle_fusion...',
+					},
+					{
+						displayName: 'Locale',
+						name: 'locale',
+						type: 'options',
+						options: [
+							{ name: 'Arabic', value: 'ar' },
+							{ name: 'English', value: 'en' },
+							{ name: 'French', value: 'fr' },
+						],
+						default: 'en',
+					},
+				],
+			},
 			// List filters (Supplier & Consultation)
 			{
 				displayName: 'Filters',
@@ -296,21 +373,22 @@ export class RhinoTenders implements INodeType {
 				},
 				options: [
 					{
+						displayName: 'External Reference',
+						name: 'externalRef',
+						type: 'string',
+						default: '',
+						placeholder: 'ERP-VEND-101',
+					},
+					{
 						displayName: 'Per Page',
 						name: 'perPage',
 						type: 'number',
 						typeOptions: { minValue: 1, maxValue: 100 },
 						default: 20,
 					},
-					{
-						displayName: 'Search Query',
-						name: 'search',
-						type: 'string',
-						default: '',
-					},
 				],
 			},
-			// List pagination (Purchase Request & Compliance)
+			// List pagination (Purchase Request)
 			{
 				displayName: 'Options',
 				name: 'paginationOptions',
@@ -319,7 +397,7 @@ export class RhinoTenders implements INodeType {
 				default: {},
 				displayOptions: {
 					show: {
-						resource: ['purchaseRequest', 'compliance'],
+						resource: ['purchaseRequest'],
 						operation: ['list'],
 					},
 				},
@@ -360,7 +438,8 @@ export class RhinoTenders implements INodeType {
 					const externalRef = (this.getNodeParameter('externalRef', i) as string).trim();
 					const title = (this.getNodeParameter('title', i) as string).trim();
 					const additionalFields = this.getNodeParameter('additionalFields', i, {}) as IDataObject;
-					const description = String(additionalFields.description ?? '').trim();
+					const topDescription = String(this.getNodeParameter('description', i, '') ?? '').trim();
+					const description = topDescription || String(additionalFields.description ?? '').trim();
 					const currency = (String(additionalFields.currency ?? 'EUR').trim() || 'EUR').toUpperCase();
 					const autoConvertType =
 						additionalFields.autoConvertType !== undefined
@@ -372,6 +451,13 @@ export class RhinoTenders implements INodeType {
 						throw new NodeOperationError(
 							this.getNode(),
 							'External Reference and Title are required.',
+							{ itemIndex: i },
+						);
+					}
+					if (description.length < 5) {
+						throw new NodeOperationError(
+							this.getNode(),
+							'Description is required and must be at least 5 characters.',
 							{ itemIndex: i },
 						);
 					}
@@ -407,8 +493,8 @@ export class RhinoTenders implements INodeType {
 					method = 'GET';
 					path = '/api/v1/connect/suppliers';
 					qs.per_page = Number(filters.perPage ?? 20);
-					const search = String(filters.search ?? '').trim();
-					if (search) qs.search = search;
+					const extRef = String(filters.externalRef ?? '').trim();
+					if (extRef) qs.external_ref = extRef;
 				} else if (resource === 'supplier' && operation === 'batchUpsert') {
 					const externalSystem = this.getNodeParameter('externalSystem', i) as string;
 					const rawJson = this.getNodeParameter('suppliersJson', i);
@@ -441,22 +527,53 @@ export class RhinoTenders implements INodeType {
 					method = 'GET';
 					path = '/api/v1/connect/consultations';
 					qs.per_page = Number(filters.perPage ?? 20);
-					const search = String(filters.search ?? '').trim();
-					if (search) qs.search = search;
+					const extRef = String(filters.externalRef ?? '').trim();
+					if (extRef) qs.external_ref = extRef;
 				} else if (resource === 'consultation' && operation === 'getAwardPackage') {
 					const consultationId = (this.getNodeParameter('consultationId', i) as string).trim();
-					if (!/^[A-Za-z0-9_-]{1,64}$/.test(consultationId)) {
-						throw new NodeOperationError(this.getNode(), 'Invalid Consultation ID.', {
-							itemIndex: i,
-						});
+					if (!/^\d{1,18}$/.test(consultationId)) {
+						throw new NodeOperationError(
+							this.getNode(),
+							'Consultation ID must be a positive integer.',
+							{ itemIndex: i },
+						);
 					}
 					method = 'GET';
 					path = `/api/v1/connect/consultations/${encodeURIComponent(consultationId)}/award-package`;
 				} else if (resource === 'compliance' && operation === 'list') {
-					const options = this.getNodeParameter('paginationOptions', i, {}) as IDataObject;
+					const lookupBy = String(this.getNodeParameter('complianceLookupBy', i, 'external_ref'));
+					const options = this.getNodeParameter('complianceOptions', i, {}) as IDataObject;
 					method = 'GET';
-					path = '/api/v1/connect/compliance/suppliers';
-					qs.per_page = Number(options.perPage ?? 20);
+					path = '/api/v1/connect/suppliers/compliance';
+					if (lookupBy === 'supplier_id') {
+						const supplierId = String(
+							this.getNodeParameter('complianceSupplierId', i, '') ?? '',
+						).trim();
+						if (!/^\d{1,18}$/.test(supplierId)) {
+							throw new NodeOperationError(
+								this.getNode(),
+								'Supplier ID must be a positive integer.',
+								{ itemIndex: i },
+							);
+						}
+						qs.supplier_id = Number(supplierId);
+					} else {
+						const extRef = String(
+							this.getNodeParameter('complianceExternalRef', i, '') ?? '',
+						).trim();
+						if (!extRef) {
+							throw new NodeOperationError(
+								this.getNode(),
+								'External Reference is required for supplier compliance lookup.',
+								{ itemIndex: i },
+							);
+						}
+						qs.external_ref = extRef;
+					}
+					const externalSystem = String(options.externalSystem ?? '').trim();
+					if (externalSystem) qs.external_system = externalSystem;
+					const locale = String(options.locale ?? '').trim();
+					if (locale) qs.locale = locale;
 				} else {
 					throw new NodeOperationError(
 						this.getNode(),

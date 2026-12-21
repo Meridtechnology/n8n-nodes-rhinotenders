@@ -11,7 +11,7 @@ Official **n8n Community Node** for **RhinoTenders Sourcing Connect ERP** (B2B e
 - **Purchase Request**: `Create` (with deterministic `Idempotency-Key` & optional auto-conversion to draft RFQ/RFP/RFI), `List`
 - **Supplier**: `List`, `Batch Upsert` (Odoo, Oracle Fusion/EBS, SAP S/4HANA, Ivalua, Generic ERP)
 - **Consultation**: `List`, `Get Award Package`
-- **Compliance (KYB)**: `List Alerts`
+- **Compliance (KYB)**: `Get Supplier Status` (by ERP External Reference or Supplier ID)
 
 ## Installation
 

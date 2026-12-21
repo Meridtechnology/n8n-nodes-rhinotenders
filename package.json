@@ -1,6 +1,6 @@
 {
   "name": "n8n-nodes-rhinotenders",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Official n8n community node for RhinoTenders Sourcing Connect ERP (Purchase Requests, Supplier Panel & KYB Sync, Consultations & Award Packages)",
   "keywords": [
     "n8n-community-node-package",
